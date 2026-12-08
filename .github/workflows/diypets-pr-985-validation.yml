@@ -1,0 +1,55 @@
+name: DIYPets PR 985 validation
+on:
+  push:
+    branches: [validate/diypets-pr-985]
+permissions:
+  contents: read
+jobs:
+  upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: bash tests/plugin-test-harness.sh
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check plugin files and exact marketplace entry
+        run: |
+          git fetch --no-tags https://github.com/davepoon/buildwithclaude.git c88ef34ae9465544d246eac5f842a46fdb64d1ae
+          git diff --check FETCH_HEAD -- .claude-plugin/marketplace.json plugins/diypets/
+          python3 - <<'PY'
+          import json, pathlib, subprocess, re
+          root = pathlib.Path('plugins/diypets')
+          load = lambda p: json.loads(p.read_text())
+          manifest = load(root / '.claude-plugin/plugin.json')
+          mcp = load(root / '.mcp.json')
+          assert mcp == {'mcpServers': {'diypets': {'command': 'diypets', 'args': ['mcp']}}}
+          assert manifest['name'] == 'diypets'
+          assert (root / manifest['skills'] / 'diypets-creator/SKILL.md').is_file()
+          marketplace = load(pathlib.Path('.claude-plugin/marketplace.json'))
+          base = json.loads(subprocess.check_output(['git','show','FETCH_HEAD:.claude-plugin/marketplace.json']))
+          entries = [p for p in marketplace['plugins'] if p['name'] == 'diypets']
+          assert len(entries) == 1
+          assert entries[0]['source'] == './plugins/diypets'
+          assert entries[0]['version'] == manifest['version']
+          marketplace['plugins'].remove(entries[0])
+          assert marketplace == base
+          skill = (root / 'skills/diypets-creator/SKILL.md').read_text()
+          tools = re.findall(r'^- `([a-z_]+)`:', skill, re.M)
+          assert set(tools) == {'launch_app','say','react_pet','create_pet_from_svg','spawn_pet','drop_ball','set_follow_cursor','list_herd'} and len(tools) == 8
+          readme = (root / 'README.md').read_text()
+          assert len([line for line in readme.splitlines() if line.startswith('```')]) % 2 == 0
+          print('Plugin configuration, eight tools, docs and isolated registry addition verified')
+          PY
+      - name: Claude Code plugin validation
+        run: npx --yes --package @anthropic-ai/claude-code claude plugin validate plugins/diypets
